@@ -1,9 +1,7 @@
 # Falchion Light
 
 Local Python 3 userspace lighting controller for the wired ASUS ROG
-Falchion RX Low Profile, USB 0b05:1b04, firmware reported as 04.00.04.00.
-Uses the existing Linux hidraw driver. No daemon, downloaded executable,
-third-party Python dependency, or custom kernel module.
+Falchion RX Low Profilee.
 
 ## Installed usage
 
