@@ -94,6 +94,8 @@ support is new and less tested than wired mode.
 On 2026-12-28, through the Omni Receiver: the version query, static ff0000 at
 100% brightness and the rainbow wave returned the expected responses and were
 visually confirmed. A colour set with `--save` was still active after a power cycle.
+The wired version query (`--device wired probe`) still returned the expected
+response with these changes.
 
 Discovery requires exactly one matching USB model, interface (01 wired, 02 receiver), and an exact
 vendor-control HID descriptor. Both identity and descriptor are rechecked
