@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Small, wired-only lighting controller for ASUS 0b05:1b04, interface 01."""
+"""Small lighting controller for the ASUS ROG Falchion RX Low Profile:
+wired (0b05:1b04, interface 01) or via the ROG Omni Receiver (0b05:1ace, interface 02)."""
 import argparse
+from collections import namedtuple
 import fcntl
 import os
 from pathlib import Path
@@ -10,6 +12,17 @@ import sys
 import time
 
 DESCRIPTOR = bytes.fromhex('06 00 ff 09 01 a1 01 09 02 75 08 95 40 15 00 26 ff 00 81 02 09 03 75 08 95 40 15 00 26 ff 00 91 02 c0')
+# Omni Receiver interface 02: three 63-byte vendor collections (report 1 on FF02,
+# report 2 on FF00, report 3 on FF01). The keyboard config channel is report 2 on FF00.
+OMNI_DESCRIPTOR = bytes.fromhex(
+    '06 02 ff 09 01 a1 01 85 01 09 02 75 08 95 3f 15 00 26 ff 00 81 02 09 03 75 08 95 3f 15 00 26 ff 00 91 02 c0'
+    '06 00 ff 09 01 a1 01 85 02 09 02 75 08 95 3f 15 00 26 ff 00 81 02 09 03 75 08 95 3f 15 00 26 ff 00 91 02 c0'
+    '06 01 ff 09 01 a1 01 85 03 09 02 75 08 95 3f 15 00 26 ff 00 81 02 09 03 75 08 95 3f 15 00 26 ff 00 91 02 c0')
+
+Profile = namedtuple('Profile', 'name label pid interface descriptor report_id payload_len')
+WIRED = Profile('wired', 'ROG Falchion RX Low Profile 0b05:1b04, USB interface 01', 0x1b04, '01', DESCRIPTOR, 0, 64)
+OMNI = Profile('omni', 'ROG Omni Receiver 0b05:1ace, USB interface 02 (report ID 2)', 0x1ace, '02', OMNI_DESCRIPTOR, 2, 63)
+PROFILES = {p.name: p for p in (WIRED, OMNI)}
 MODES = {'static': 0, 'breathing': 1, 'cycle': 2, 'reactive': 3, 'wave': 4, 'starry': 6, 'raindrop': 9}
 
 def effect_payloads(mode, rgb, brightness, speed):
@@ -22,46 +35,70 @@ def effect_payloads(mode, rgb, brightness, speed):
                 bytes([0x51, 0x2c, 4, 0]).ljust(15, b'\0')]
     return [bytes([0x51, 0x2c, MODES[mode], 0, speed_byte, brightness, 0, 0, 2]) + rgb]
 
-def discover():
+def discover(wanted=None):
+    """Return (path, profile) for the single matching lighting interface."""
+    profiles = [PROFILES[wanted]] if wanted else list(PROFILES.values())
     found = []
-    for node in Path('/sys/class/hidraw').glob('hidraw*'):
+    for node in sorted(Path('/sys/class/hidraw').glob('hidraw*')):
         device = node / 'device'
         try:
             props = dict(line.split('=', 1) for line in (device / 'uevent').read_text().splitlines() if '=' in line)
-            if props.get('HID_ID') != '0003:00000B05:00001B04':
-                continue
-            parent = device.resolve()
-            interface = next((p for p in parent.parents if (p / 'bInterfaceNumber').exists()), None)
-            if interface is None or (interface / 'bInterfaceNumber').read_text().strip() != '01':
-                continue
-            if (device / 'report_descriptor').read_bytes() != DESCRIPTOR:
-                raise RuntimeError('Unexpected lighting HID descriptor; refusing device access')
-            found.append(Path('/dev') / node.name)
+            for profile in profiles:
+                if props.get('HID_ID') != f'0003:00000B05:0000{profile.pid:04X}':
+                    continue
+                parent = device.resolve()
+                interface = next((p for p in parent.parents if (p / 'bInterfaceNumber').exists()), None)
+                if interface is None or (interface / 'bInterfaceNumber').read_text().strip() != profile.interface:
+                    continue
+                if (device / 'report_descriptor').read_bytes() != profile.descriptor:
+                    raise RuntimeError(f'Unexpected {profile.name} lighting HID descriptor; refusing device access')
+                found.append((Path('/dev') / node.name, profile))
         except FileNotFoundError:
             continue
+    if len(found) > 1 and len({p.name for _, p in found}) == len(found) and not wanted:
+        raise RuntimeError('Both wired keyboard and Omni Receiver found; choose one with --device wired|omni')
     if len(found) != 1:
-        raise RuntimeError(f'Expected one wired Falchion RX Low Profile lighting interface; found {len(found)}')
+        raise RuntimeError(f'Expected one Falchion RX Low Profile lighting interface; found {len(found)}')
     return found[0]
 
-def exchange(fd, payload):
+def frame(payload, profile=WIRED):
+    packet = bytes([profile.report_id]) + bytes(payload).ljust(profile.payload_len, b'\0')
+    if len(packet) != profile.payload_len + 1:
+        raise RuntimeError('Invalid report length')
+    return packet
+
+def exchange(fd, payload, profile=WIRED):
     # Bound stale-response draining. Never read keyboard input interfaces.
     for _ in range(16):
         if not select.select([fd], [], [], 0)[0]:
             break
         os.read(fd, 64)
-    packet = bytes([0]) + bytes(payload).ljust(64, b'\0')
-    if len(packet) != 65:
-        raise RuntimeError('Invalid report length')
+    packet = frame(payload, profile)
     if not select.select([], [fd], [], 1)[1]:
         raise RuntimeError('Timed out waiting to write')
     if os.write(fd, packet) != len(packet):
         raise RuntimeError('Short HID write')
-    if not select.select([fd], [], [], 1)[0]:
-        raise RuntimeError('No response from keyboard; outcome unconfirmed')
-    reply = os.read(fd, 64)
-    print('Response:', reply.hex(' '))
+    # Numbered reports arrive with their report ID first; on the receiver, skip
+    # traffic for the other collections (bounded), and strip the ID byte.
+    deadline = time.monotonic() + 1
+    for _ in range(16):
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise RuntimeError('No response from keyboard; outcome unconfirmed')
+        reply = os.read(fd, 64)
+        print('Response:', reply.hex(' '))
+        if not profile.report_id:
+            break
+        if reply[:1] == bytes([profile.report_id]):
+            reply = reply[1:]
+            break
+    else:
+        raise RuntimeError('No response on the keyboard report; outcome unconfirmed')
+    if reply[:2] == b'\xff\xaa':
+        raise RuntimeError('Receiver found, but keyboard did not answer (off, asleep, or not paired?)')
     if not reply.startswith(payload):
         raise RuntimeError('Unexpected response; outcome unconfirmed')
+    if payload == b'\x12\x00' and profile.report_id and len(reply) > 4 and reply[4] == 0xfa:
+        raise RuntimeError('Receiver reports no keyboard connected (off, asleep, or not paired?)')
     return reply
 
 def color(value):
@@ -73,7 +110,8 @@ def color(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('info', help='Identify the wired control interface without sending commands')
+    parser.add_argument('--device', choices=PROFILES, help='Pick wired keyboard or Omni Receiver when both are present')
+    sub.add_parser('info', help='Identify the control interface without sending commands')
     sub.add_parser('probe', help='Send a version query; does not change lighting')
     lighting = sub.add_parser('set', help='Set a hardware lighting effect')
     lighting.add_argument('mode', choices=MODES)
@@ -87,11 +125,19 @@ def main():
     if args.command == 'set':
         payloads = effect_payloads(args.mode, args.color, args.brightness, args.speed)
         if args.dry_run:
+            if args.device:
+                profile = PROFILES[args.device]
+            else:
+                try:  # sysfs lookup only; the device is not opened
+                    profile = discover()[1]
+                except RuntimeError:
+                    profile = WIRED
             for payload in payloads:
-                print('Report (zero report ID + 64-byte payload):', (b'\0' + payload.ljust(64, b'\0')).hex(' '))
+                print(f'Report ({profile.name}: report ID {profile.report_id} + {profile.payload_len}-byte payload):',
+                      frame(payload, profile).hex(' '))
             return
-    path = discover()
-    print(f'ROG Falchion RX Low Profile 0b05:1b04, USB interface 01: {path}')
+    path, profile = discover(args.device)
+    print(f'{profile.label}: {path}')
     if args.command == 'info':
         print('Descriptor verified. No HID commands sent.')
         return
@@ -101,25 +147,25 @@ def main():
         # Recheck identity on the opened fd to guard against device-node reuse.
         info = bytearray(8)
         fcntl.ioctl(fd, 0x80084803, info, True)
-        if struct.unpack('Ihh', info) != (3, 0x0b05, 0x1b04):
+        if struct.unpack('Ihh', info) != (3, 0x0b05, profile.pid):
             raise RuntimeError('Opened device identity mismatch')
         size = bytearray(4)
         fcntl.ioctl(fd, 0x80044801, size, True)
-        if struct.unpack('I', size)[0] != len(DESCRIPTOR):
+        if struct.unpack('I', size)[0] != len(profile.descriptor):
             raise RuntimeError('Opened device descriptor length mismatch')
         descriptor = bytearray(4100)
-        struct.pack_into('I', descriptor, 0, len(DESCRIPTOR))
+        struct.pack_into('I', descriptor, 0, len(profile.descriptor))
         fcntl.ioctl(fd, 0x90044802, descriptor, True)
-        if descriptor[4:4 + len(DESCRIPTOR)] != DESCRIPTOR:
+        if descriptor[4:4 + len(profile.descriptor)] != profile.descriptor:
             raise RuntimeError('Opened device descriptor mismatch')
-        exchange(fd, b'\x12\x00')
+        exchange(fd, b'\x12\x00', profile)
         if payloads:
             for payload in payloads:
                 time.sleep(0.06)
-                exchange(fd, payload)
+                exchange(fd, payload, profile)
             if args.save:
                 time.sleep(0.06)
-                exchange(fd, b'\x50\x55')
+                exchange(fd, b'\x50\x55', profile)
             print('Lighting command replied; confirm appearance on keyboard.')
     finally:
         os.close(fd)

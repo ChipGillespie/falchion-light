@@ -78,9 +78,24 @@ If the wave returns without running the command, no Linux startup task is needed
 
 On 2026-10-15, the version query and static 336699 at 50% brightness returned
 the expected responses. Steady blue lighting was visually confirmed on the test keyboard.
-Wired USB only; receiver and Bluetooth operation are unsupported.
+Wired USB and the ROG Omni Receiver (`0b05:1ace`) are supported; Bluetooth is not.
 
-Discovery requires exactly one matching USB model, interface 01, and an exact
+### Wireless via the ROG Omni Receiver
+
+When the keyboard is connected through its 2.4 GHz dongle, the commands are the
+same as wired, but they travel over the receiver's USB interface 02 as report
+ID 2 (usage page FF00) with a 63-byte payload, so 64 bytes in total. This
+matches G-Helper's `FalchionRXLowProfileOmni` device. Discovery picks the
+receiver automatically. If the cable and the dongle are both connected, choose
+one with `--device wired` or `--device omni`. If the receiver answers but the
+keyboard is off or asleep, the program reports it and does not retry. Receiver
+support is new and less tested than wired mode.
+
+On 2026-12-28, through the Omni Receiver: the version query, static ff0000 at
+100% brightness and the rainbow wave returned the expected responses and were
+visually confirmed. A colour set with `--save` was still active after a power cycle.
+
+Discovery requires exactly one matching USB model, interface (01 wired, 02 receiver), and an exact
 vendor-control HID descriptor. Both identity and descriptor are rechecked
 using ioctl after opening. The program locks the interface, uses nonblocking
 I/O, bounded response draining and one-second poll timeouts, and checks echoed
@@ -96,8 +111,8 @@ python3 -m unittest discover -v
 ## Permissions and installation
 
 Requires Linux, Python 3, and udev/logind for active-session device access.
-Only the wired ASUS ROG Falchion RX Low Profile USB `0b05:1b04` has been tested;
-other Falchion variants are unsupported.
+Supported: the ASUS ROG Falchion RX Low Profile wired (`0b05:1b04`) and via
+the ROG Omni Receiver (`0b05:1ace`). Other Falchion variants are unsupported.
 
 Clone the repository and install the executable and manual page:
 
@@ -115,13 +130,16 @@ installing device permissions with:
 sudo bash ./install-device-access.sh
 ```
 
-The helper refuses to overwrite an existing rule. Reconnect the keyboard
+The helper updates an older falchion-light rule (keeping a `.bak` copy) and
+refuses to overwrite an unrelated rule file. Reconnect the keyboard
 while logged into your local desktop session if access is not immediately
 available. Run `falchion-light info` first to check discovery without sending
 commands, then `falchion-light probe` to query the firmware version.
 
 The rule grants the active local desktop user read/write access only to
-the vendor interface of this exact wired model through udev/logind uaccess.
+the vendor interface of this exact wired model, and to the Omni Receiver's
+vendor interface 02, through udev/logind uaccess. That receiver interface also
+carries the configuration channels of a paired ROG mouse.
 It does not grant access to the keyboard's typing interfaces. Programs
 running as the active user can issue vendor commands through the granted
 interface, so this is still a device-access permission grant.

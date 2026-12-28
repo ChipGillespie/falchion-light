@@ -49,5 +49,32 @@ class LightTests(unittest.TestCase):
                 light.exchange(9, b'\x12\0')
             self.assertEqual(write.call_count, 1)
 
+    def omni_exchange(self, replies, payload=b'\x51\x2c\x00'):
+        selects = [([], [], []), ([], [9], [])] + [([9], [], [])] * len(replies)
+        with patch.object(light.select, 'select', side_effect=selects), patch.object(light.os, 'write', return_value=64) as write, patch.object(light.os, 'read', side_effect=replies):
+            result = light.exchange(9, payload, light.OMNI)
+            self.assertEqual(write.call_args.args[1], b'\x02' + payload + bytes(60))
+            self.assertEqual(len(write.call_args.args[1]), 64)
+            return result
+
+    def test_omni_framing_strips_report_id(self):
+        self.assertEqual(self.omni_exchange([b'\x02\x51\x2c\x00' + bytes(60)])[:3], b'\x51\x2c\x00')
+
+    def test_omni_skips_other_collections(self):
+        replies = [b'\x03\x51\x2c\x00' + bytes(60), b'\x01' + bytes(63), b'\x02\x51\x2c\x00' + bytes(60)]
+        self.assertEqual(self.omni_exchange(replies)[:3], b'\x51\x2c\x00')
+
+    def test_omni_keyboard_absent(self):
+        with self.assertRaises(RuntimeError):
+            self.omni_exchange([b'\x02\xff\xaa' + bytes(61)])
+        with self.assertRaises(RuntimeError):
+            self.omni_exchange([b'\x02\x12\x00\x00\x00\xfa' + bytes(58)], b'\x12\x00')
+
+    def test_omni_rejects_wrong_report_only(self):
+        selects = [([], [], []), ([], [9], []), ([9], [], []), ([], [], [])]
+        with patch.object(light.select, 'select', side_effect=selects), patch.object(light.os, 'write', return_value=64), patch.object(light.os, 'read', return_value=b'\x03\x51\x2c\x00' + bytes(60)):
+            with self.assertRaises(RuntimeError):
+                light.exchange(9, b'\x51\x2c\x00', light.OMNI)
+
 if __name__ == '__main__':
     unittest.main()
