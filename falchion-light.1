@@ -1,6 +1,6 @@
 .TH FALCHION-LIGHT 1 "2026-10-15" "Falchion Light" "User Commands"
 .SH NAME
-falchion-light \- control wired ROG Falchion RX Low Profile lighting
+falchion-light \- control ROG Falchion RX Low Profile lighting (wired or Omni Receiver)
 .SH SYNOPSIS
 .B falchion-light
 .RB [ \-h | \-\-help ]
@@ -21,7 +21,9 @@ falchion-light \- control wired ROG Falchion RX Low Profile lighting
 .SH DESCRIPTION
 .B falchion-light
 controls lighting through the existing Linux hidraw driver on a wired ASUS
-ROG Falchion RX Low Profile keyboard, USB ID 0b05:1b04, interface 01.
+ROG Falchion RX Low Profile keyboard, USB ID 0b05:1b04, interface 01, or through
+the ROG Omni Receiver, USB ID 0b05:1ace, interface 02, report ID 2.
+Use \fB\-\-device wired\fR or \fB\-\-device omni\fR when both are connected.
 It requires Python 3 and device access granted by the installed udev rule.
 No daemon or custom kernel module is needed.
 .PP
@@ -195,12 +197,14 @@ Installed executable.
 Installed manual page.
 .TP
 .I /etc/udev/rules.d/70-falchion-light.rules
-Grants the active local desktop user access to the wired lighting interface.
+Grants the active local desktop user access to the wired lighting interface
+and the Omni Receiver vendor interface.
 .TP
 .I README.md (in the source checkout)
 Source documentation, validation notes, and removal instructions.
 .SH LIMITATIONS
-Only wired USB is supported. Receiver and Bluetooth control are unsupported.
+Wired USB and the ROG Omni Receiver are supported. Bluetooth is unsupported.
+Receiver operation is newer and less tested than wired.
 As of 2026-10-15, static blue at 50 percent brightness was visually confirmed
 on this unit. Other animated effects besides the confirmed rainbow wave
 follow community protocol evidence and remain unverified here.
@@ -213,7 +217,9 @@ descriptor. It does not update firmware, reset the keyboard, accept arbitrary
 HID commands, or read typing interfaces.
 .SH TROUBLESHOOTING
 If no matching device is found, connect the keyboard with a USB data cable
-and select wired mode.
+and select wired mode, or plug in the ROG Omni Receiver.
+If the receiver reports no keyboard, wake the keyboard or check that it is
+switched to 2.4 GHz mode.
 If access is denied, verify the installed udev rule and reconnect the keyboard
 while logged into the local desktop session.
 .SH SEE ALSO
